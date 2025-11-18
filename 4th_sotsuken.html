@@ -63,6 +63,221 @@
 			let car, chassis, wheels, movement, vehicleController;
 
 
+			// ---------------- Sim Sensor Module (paste here) ----------------追加したもの
+			const AGG_MS_SIM = 100; // 0.1s 集計（スマホ版と合わせる）
+			let sim_rawLog = [];    // 生データ全部
+			let sim_aggBuffer = []; // バケットにためる
+			let sim_lastBucketTime = 0;
+			let sim_aggTimer = null;
+			let sim_recording = false;
+			let sim_startTime = 0;
+			let sim_prevVel = null; // THREE.Vector3 のコピー（前回サンプル時の速度）
+			const RAD2DEG = 180 / Math.PI;
+
+			// UI: debug element を使って右上パネルに切り替える
+			const simDebugEl = document.getElementById('debug');
+			if (simDebugEl) {
+			simDebugEl.innerHTML = `
+				<div id="simPanel" style="min-width:220px">
+				<div><b>Simulation Sensor</b></div>
+				<div id="simTime">time: 0.0 s</div>
+				<div id="simAcc">accX: 0.00, accY: 0.00, accZ: 0.00 (m/s²)</div>
+				<div id="simRot">rotA: 0.00, rotB: 0.00, rotC: 0.00 (deg/s)</div>
+				<div id="simSpeed">speed: 0.0 km/h</div>
+				<div style="margin-top:6px">
+					<button id="simStartBtn">計測開始</button>
+					<button id="simStopBtn" disabled>停止</button>
+					<button id="simSaveBtn" disabled>CSV 保存</button>
+				</div>
+				<div id="simStatus" style="font-size:12px;color:#666;margin-top:6px">idle</div>
+				</div>
+			`;
+			// hook buttons
+			document.getElementById('simStartBtn').onclick = () => startSimRecording();
+			document.getElementById('simStopBtn').onclick  = () => stopSimRecording();
+			document.getElementById('simSaveBtn').onclick  = () => saveSimCSV();
+			}
+
+			// helper: deep copy velocity to store previous (THREE.Vector3)
+			function copyVel(vec) {
+			return new THREE.Vector3(vec.x, vec.y, vec.z);
+			}
+
+			// call this every frame from animate() — we'll set up an internal timer so sampling is at AGG_MS_SIM
+			function sampleSimSensor() {
+			if (!sim_recording) return;
+
+			const now = performance.now();
+			const bucketKey = Math.floor(now / AGG_MS_SIM) * AGG_MS_SIM;
+			if (sim_lastBucketTime === 0) {
+				sim_lastBucketTime = bucketKey;
+				sim_prevVel = null; // fresh start
+			}
+
+			// get chassis velocity and angular velocity
+			if (!chassis) return;
+
+			// linvel() returns an object like {x,y,z} in m/s
+			const linVel = chassis.linvel ? chassis.linvel() : { x:0,y:0,z:0 };
+			// angvel() returns angular velocity; Rapier gives rad/s — convert to deg/s
+			const angVel = chassis.angvel ? chassis.angvel() : { x:0,y:0,z:0 };
+
+			// build numeric THREE.Vector3 for current velocity
+			const curVel = new THREE.Vector3(linVel.x, linVel.y, linVel.z);
+
+			// dt in seconds compared to previous velocity sample (use bucket interval)
+			// If prevVel is null, set accelerations to 0
+			let acc = { x:0, y:0, z:0 };
+			if (sim_prevVel) {
+				const dt = Math.max((now - sim_lastBucketTime) / 1000, AGG_MS_SIM / 1000); // seconds
+				acc.x = (curVel.x - sim_prevVel.x) / dt;
+				acc.y = (curVel.y - sim_prevVel.y) / dt;
+				acc.z = (curVel.z - sim_prevVel.z) / dt;
+			} else {
+				// first sample: estimate using small dt (avoid huge spikes)
+				acc.x = 0; acc.y = 0; acc.z = 0;
+			}
+
+			// rot: convert rad/s -> deg/s
+			const rotA = (angVel.x || 0) * RAD2DEG; // A: pitch-ish
+			const rotB = (angVel.y || 0) * RAD2DEG;
+			const rotC = (angVel.z || 0) * RAD2DEG;
+
+			// speed in km/h
+			const speed = curVel.length() * 3.6;
+
+			// timestamp ms since recording start
+			const elapsedSec = ((now - sim_startTime) / 1000);
+
+			// raw entry (high precision)
+			const entry = {
+				t: Math.round(now),
+				time_s: parseFloat(elapsedSec.toFixed(3)),
+				accX: acc.x, accY: acc.y, accZ: acc.z,
+				rotA: rotA, rotB: rotB, rotC: rotC,
+				speed_kmh: speed
+			};
+
+			sim_rawLog.push(entry);
+			sim_aggBuffer.push(entry);
+
+			// bucket change: flush and average
+			if (bucketKey !== sim_lastBucketTime) {
+				flushSimBucket();
+				sim_lastBucketTime = bucketKey;
+				sim_prevVel = copyVel(curVel); // update for next acceleration calc
+			}
+
+			// update UI (show latest raw values but rounded like smartphone)
+			const round2 = v => Math.round(v * 100) / 100;
+			if (document.getElementById('simTime')) document.getElementById('simTime').innerText = `time: ${entry.time_s.toFixed(1)} s`;
+			if (document.getElementById('simAcc'))  document.getElementById('simAcc').innerText  = `accX: ${round2(entry.accX)}, accY: ${round2(entry.accY)}, accZ: ${round2(entry.accZ)} (m/s²)`;
+			if (document.getElementById('simRot'))  document.getElementById('simRot').innerText  = `rotA: ${round2(entry.rotA)}, rotB: ${round2(entry.rotB)}, rotC: ${round2(entry.rotC)} (deg/s)`;
+			if (document.getElementById('simSpeed')) document.getElementById('simSpeed').innerText = `speed: ${round2(entry.speed_kmh)} km/h`;
+			if (document.getElementById('simStatus')) document.getElementById('simStatus').innerText = `recording...`;
+			}
+
+			// average the entries in sim_aggBuffer and optionally keep a small display history (we don't draw graphs now)
+			function flushSimBucket(force = false) {
+			if (sim_aggBuffer.length === 0) {
+				if (force) {
+				// nothing to flush
+				}
+				return;
+			}
+			const n = sim_aggBuffer.length;
+			const sum = sim_aggBuffer.reduce((s, d) => {
+				s.accX += d.accX; s.accY += d.accY; s.accZ += d.accZ;
+				s.rotA += d.rotA; s.rotB += d.rotB; s.rotC += d.rotC;
+				s.speed += d.speed_kmh;
+				s.time_s += d.time_s;
+				return s;
+			}, {accX:0,accY:0,accZ:0,rotA:0,rotB:0,rotC:0,speed:0,time_s:0});
+
+			const avg = {
+				time_s: sum.time_s / n,
+				accX: sum.accX / n,
+				accY: sum.accY / n,
+				accZ: sum.accZ / n,
+				rotA: sum.rotA / n,
+				rotB: sum.rotB / n,
+				rotC: sum.rotC / n,
+				speed_kmh: sum.speed / n
+			};
+
+			// You can push averaged points to a separate array for later graphing if needed.
+			// clear buffer
+			sim_aggBuffer = [];
+			}
+
+			// start/stop/save functions
+			function startSimRecording() {
+			if (sim_recording) return;
+			sim_recording = true;
+			sim_rawLog = [];
+			sim_aggBuffer = [];
+			sim_lastBucketTime = 0;
+			sim_startTime = performance.now();
+			sim_prevVel = null;
+			// safety timer to ensure bucket flushing even if animate's timing odd
+			if (!sim_aggTimer) sim_aggTimer = setInterval(() => {
+				// call a safe flush if time progressed
+				const nowKey = Math.floor(performance.now() / AGG_MS_SIM) * AGG_MS_SIM;
+				if (nowKey !== sim_lastBucketTime) {
+				flushSimBucket();
+				sim_lastBucketTime = nowKey;
+				}
+			}, AGG_MS_SIM + 10);
+
+			// enable stop/save button
+			const stopBtn = document.getElementById('simStopBtn');
+			const saveBtn = document.getElementById('simSaveBtn');
+			const startBtn = document.getElementById('simStartBtn');
+			if (stopBtn) stopBtn.disabled = false;
+			if (saveBtn) saveBtn.disabled = true;
+			if (startBtn) startBtn.disabled = true;
+			}
+
+			function stopSimRecording() {
+			if (!sim_recording) return;
+			sim_recording = false;
+			// final flush
+			flushSimBucket(true);
+			if (sim_aggTimer) { clearInterval(sim_aggTimer); sim_aggTimer = null; }
+			// update UI buttons
+			const stopBtn = document.getElementById('simStopBtn');
+			const saveBtn = document.getElementById('simSaveBtn');
+			const startBtn = document.getElementById('simStartBtn');
+			if (stopBtn) stopBtn.disabled = true;
+			if (saveBtn) saveBtn.disabled = false;
+			if (startBtn) startBtn.disabled = false;
+			if (document.getElementById('simStatus')) document.getElementById('simStatus').innerText = `stopped, ${sim_rawLog.length} samples`;
+			}
+
+			// CSV save — columns: time,accX,accY,accZ,rotA,rotB,rotC,speed_kmh
+			function saveSimCSV() {
+			if (sim_rawLog.length === 0) {
+				alert('No data to save');
+				return;
+			}
+			const rows = [];
+			rows.push('time,accX,accY,accZ,rotA,rotB,rotC,speed_kmh');
+			for (let i = 0; i < sim_rawLog.length; i++) {
+				const r = sim_rawLog[i];
+				// time as seconds with 3 decimals
+				rows.push(`${r.time_s.toFixed(3)},${r.accX.toFixed(4)},${r.accY.toFixed(4)},${r.accZ.toFixed(4)},${r.rotA.toFixed(4)},${r.rotB.toFixed(4)},${r.rotC.toFixed(4)},${r.speed_kmh.toFixed(4)}`);
+			}
+			const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = 'simulation_sensor.csv';
+			a.click();
+			}
+			// ---------------- end Sim Sensor Module ----------------
+
+
+
 			init();
 
 			let ground; // ← ここで定義
@@ -773,13 +988,13 @@
 						}
 						prevHeight = currentHeight;//追加したもの
 
-						const debugElement = document.getElementById('debug');
-						debugElement.innerHTML =
-							`<b>車の状態：</b><br>
-        					時速: ${speedKmh.toFixed(1)} km/h<br>
-							回転: (${angVel.x.toFixed(2)}, ${angVel.y.toFixed(2)}, ${angVel.z.toFixed(2)})<br>
-							上下揺れ: (${heightDelta.toFixed(3)})<br>
-							位置: (${chassisTranslation.x.toFixed(2)}, ${chassisTranslation.y.toFixed(2)}, ${chassisTranslation.z.toFixed(2)})`;
+						// const debugElement = document.getElementById('debug');
+						// debugElement.innerHTML =
+						// 	`<b>車の状態：</b><br>
+        				// 	時速: ${speedKmh.toFixed(1)} km/h<br>
+						// 	回転: (${angVel.x.toFixed(2)}, ${angVel.y.toFixed(2)}, ${angVel.z.toFixed(2)})<br>
+						// 	上下揺れ: (${heightDelta.toFixed(3)})<br>
+						// 	位置: (${chassisTranslation.x.toFixed(2)}, ${chassisTranslation.y.toFixed(2)}, ${chassisTranslation.z.toFixed(2)})`;
 					}
 							// ピッチ: ${pitch.toFixed(2)}°<br>
 							// ロール: ${roll.toFixed(2)}°<br>
