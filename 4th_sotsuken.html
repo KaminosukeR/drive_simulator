@@ -10,6 +10,16 @@
 				color: #333;
 			}
 		</style>
+
+		<style>
+			.mono {
+				font-family: "Courier New", monospace;
+				display: inline-block;
+				min-width: 60px; /* 数字の揺れ防止 */
+				text-align: right;
+			}  /* 追加したもの */
+		</style>
+		
 	</head>
 	<body>
 
@@ -78,20 +88,37 @@
 			const simDebugEl = document.getElementById('debug');
 			if (simDebugEl) {
 			simDebugEl.innerHTML = `
-				<div id="simPanel" style="min-width:220px">
+			<div id="simPanel" style="min-width:240px">
 				<div><b>Simulation Sensor</b></div>
+
 				<div id="simTime">time: 0.0 s</div>
-				<div id="simAcc">accX: 0.00, accY: 0.00, accZ: 0.00 (m/s²)</div>
-				<div id="simRot">rotA: 0.00, rotB: 0.00, rotC: 0.00 (deg/s)</div>
-				<div id="simSpeed">speed: 0.0 km/h</div>
+
+				<div>
+					accX: <span id="accX" class="mono">0.00</span>,
+					accY: <span id="accY" class="mono">0.00</span>,
+					accZ: <span id="accZ" class="mono">0.00</span> (m/s²)
+				</div>
+
+				<div>
+					rotA: <span id="rotA" class="mono">0.00</span>,
+					rotB: <span id="rotB" class="mono">0.00</span>,
+					rotC: <span id="rotC" class="mono">0.00</span> (deg/s)
+				</div>
+
+				<div>
+					speed: <span id="speedVal" class="mono">0.00</span> km/h
+				</div>
+
 				<div style="margin-top:6px">
 					<button id="simStartBtn">計測開始</button>
 					<button id="simStopBtn" disabled>停止</button>
 					<button id="simSaveBtn" disabled>CSV 保存</button>
 				</div>
+
 				<div id="simStatus" style="font-size:12px;color:#666;margin-top:6px">idle</div>
-				</div>
-			`;
+			</div>
+		`;//追加したもの
+
 			// hook buttons
 			document.getElementById('simStartBtn').onclick = () => startSimRecording();
 			document.getElementById('simStopBtn').onclick  = () => stopSimRecording();
@@ -171,9 +198,19 @@
 			// update UI (show latest raw values but rounded like smartphone)
 			const round2 = v => Math.round(v * 100) / 100;
 			if (document.getElementById('simTime')) document.getElementById('simTime').innerText = `time: ${entry.time_s.toFixed(1)} s`;
-			if (document.getElementById('simAcc'))  document.getElementById('simAcc').innerText  = `accX: ${round2(entry.accX)}, accY: ${round2(entry.accY)}, accZ: ${round2(entry.accZ)} (m/s²)`;
-			if (document.getElementById('simRot'))  document.getElementById('simRot').innerText  = `rotA: ${round2(entry.rotA)}, rotB: ${round2(entry.rotB)}, rotC: ${round2(entry.rotC)} (deg/s)`;
-			if (document.getElementById('simSpeed')) document.getElementById('simSpeed').innerText = `speed: ${round2(entry.speed_kmh)} km/h`;
+
+			
+			document.getElementById("accX").innerText = round2(entry.accX);//追加したもの
+			document.getElementById("accY").innerText = round2(entry.accY);
+			document.getElementById("accZ").innerText = round2(entry.accZ);
+
+			document.getElementById("rotA").innerText = round2(entry.rotA);
+			document.getElementById("rotB").innerText = round2(entry.rotB);
+			document.getElementById("rotC").innerText = round2(entry.rotC);
+
+			document.getElementById("speedVal").innerText = round2(entry.speed_kmh);//追加したもの
+
+
 			if (document.getElementById('simStatus')) document.getElementById('simStatus').innerText = `recording...`;
 			}
 
@@ -937,6 +974,8 @@
 						updateWheels();
 					}
 
+					sampleSimSensor();
+
 					if (car) {
 						const carWorldPos = new THREE.Vector3();
 						const carWorldQuat = new THREE.Quaternion();
@@ -987,22 +1026,11 @@
 							heightDelta = currentHeight - prevHeight;
 						}
 						prevHeight = currentHeight;//追加したもの
-
-						// const debugElement = document.getElementById('debug');
-						// debugElement.innerHTML =
-						// 	`<b>車の状態：</b><br>
-        				// 	時速: ${speedKmh.toFixed(1)} km/h<br>
-						// 	回転: (${angVel.x.toFixed(2)}, ${angVel.y.toFixed(2)}, ${angVel.z.toFixed(2)})<br>
-						// 	上下揺れ: (${heightDelta.toFixed(3)})<br>
-						// 	位置: (${chassisTranslation.x.toFixed(2)}, ${chassisTranslation.y.toFixed(2)}, ${chassisTranslation.z.toFixed(2)})`;
 					}
-							// ピッチ: ${pitch.toFixed(2)}°<br>
-							// ロール: ${roll.toFixed(2)}°<br>
 
 					if (stats) stats.update();  //変更したもの
 
 				}
-
 
 		</script>
 	</body>
